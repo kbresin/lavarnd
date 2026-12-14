@@ -58,6 +58,21 @@ A day is a long time to wait on a web page, so the systemd unit sets
 which is one full turnover of the pool, for about 4 KB a second from
 `lavapool`. Set it back to 864 for the original timing.
 
+### Static images of the tally
+
+`tally_png.py` draws the same charts as PNGs from `/api/frames`, for
+documentation or for keeping a record. It needs only Pillow
+(`pip install pillow` or `apt install python3-pil`):
+
+    python3 tally_png.py http://localhost:8098/api/frames -o tally-png
+    python3 tally_png.py tally-png/frames.json --frame 1234 --movie -o tally-png
+
+It writes `tally16.png`, `tally256.png`, `ones.png` and `tally.png` (all
+three on one sheet) for the newest frame or `--frame N`, plus `-unmag`
+versions. `--movie` also writes animated GIFs of every frame. Because the
+app keeps only the last 100 frames in memory, a fetch also saves the reply
+as `frames.json` so the images can be redrawn later.
+
 ## Settings
 
 | Variable                      | Default   | Meaning                                    |
