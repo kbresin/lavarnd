@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-only
-// LavaRnd tally statistics: draws the frames from /api/frames on canvases.
+// LavaRnd tally statistics: draws the saved frames from /api/frames on canvases.
 "use strict";
 
 (function () {
@@ -274,83 +274,40 @@
 
   // ---- data -------------------------------------------------------------
 
-  function duration(s) {
-    s = Math.max(0, Math.round(s));
-    const m = Math.floor(s / 60);
-    return m ? `${m} min ${String(s % 60).padStart(2, "0")} s` : `${s} s`;
-  }
-
+  // The frames are a saved recording, so they're fetched once.
   function showStatus() {
     const d = state.data;
-    el.status.classList.toggle("error", !!d.error);
-    if (d.error) {
-      el.status.textContent = d.error;
-      return;
-    }
-    if (!d.frames.length) {
-      const pct = (100 * d.filled / d.pool_size).toFixed(0);
-      el.status.innerHTML = "";
-      el.status.append(`Filling the pool from lavapool: ${fmt(d.filled)} of ${fmt(d.pool_size)} bytes (${pct}%)`);
-      const bar = document.createElement("progress");
-      bar.max = d.pool_size; bar.value = d.filled;
-      el.status.append(bar);
-      return;
-    }
-    const newest = d.frames[d.frames.length - 1];
-    const next = `Next frame in about ${duration(newest.time + d.interval - Date.now() / 1000)}.`;
-    const n = d.frames.length, max = Number(el.status.dataset.max);
-    if (n < max) {
-      el.status.textContent = `Collecting frames: ${n} of ${max}. ${next}` +
-        (n < 2 ? " The movie starts playing once there are two." : "");
-    } else {
-      el.status.textContent =
-        `Playing the last ${max} frames (${d.frames[0].frame}–${newest.frame}). ${next}`;
-    }
+    const first = d.frames[0], newest = d.frames[d.frames.length - 1];
+    const when = new Date(newest.time * 1000).toISOString().slice(0, 16).replace("T", " ");
+    el.status.classList.remove("error");
+    el.status.textContent =
+      `Playing ${d.frames.length} saved frames (${first.frame}–${newest.frame}), ` +
+      `recorded up to ${when} UTC, one every ${d.interval} s.`;
   }
 
-  async function poll() {
-    let wait = 60000;
+  async function load() {
     try {
-      const resp = await fetch(API, { cache: "no-store" });
+      const resp = await fetch(API);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const d = await resp.json();
-      const prev = state.data;
-      const wasLatest = !prev || state.index >= last();
-      const changed = !prev || !prev.frames.length || !d.frames.length ||
-        prev.frames[prev.frames.length - 1].frame !== d.frames[d.frames.length - 1].frame;
-      if (prev && prev.frames.length && d.frames.length) {
-        // keep showing the same frame number as the window slides
-        const shown = prev.frames[state.index].frame;
-        const i = d.frames.findIndex((f) => f.frame === shown);
-        state.index = wasLatest || i < 0 ? d.frames.length - 1 : i;
-      } else {
-        state.index = Math.max(0, d.frames.length - 1);
-      }
+      if (!d.frames || !d.frames.length) throw new Error("no saved frames");
       state.data = d;
-      const have = d.frames.length > 0;
-      el.scrub.max = Math.max(0, d.frames.length - 1);
-      for (const b of [el.scrub, el.latest]) b.disabled = !have;
+      state.index = d.frames.length - 1;
+      el.scrub.max = d.frames.length - 1;
+      for (const b of [el.scrub, el.latest]) b.disabled = false;
       el.play.disabled = d.frames.length < 2;
       showStatus();
-      if (changed) { draw(); tick(); }
-      if (!have) wait = 2000;
-      else {
-        const newest = d.frames[d.frames.length - 1];
-        const due = (newest.time + d.interval) * 1000 - Date.now();
-        wait = Math.min(60000, Math.max(2000, due + 1500));
-      }
+      draw(); tick();
     } catch (err) {
       el.status.classList.add("error");
-      el.status.textContent = `Can't reach the server: ${err.message}`;
-      wait = 10000;
+      el.status.textContent = `Can't load the saved frames: ${err.message}`;
+      setTimeout(load, 10000);
     }
-    setTimeout(poll, wait);
   }
 
-  setInterval(() => state.data && !state.data.error && state.data.frames.length && showStatus(), 1000);
   new ResizeObserver(() => draw()).observe(el.c256);
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
   window.addEventListener("hashchange", () => setMagnified(location.hash !== "#unmagnified"));
   setMagnified(location.hash !== "#unmagnified");
-  poll();
+  load();
 })();

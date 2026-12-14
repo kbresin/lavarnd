@@ -3,16 +3,17 @@
 
 Every random number comes from a running ``lavapool`` daemon through the
 ``lavarnd`` Python library. If lavapool can't be reached the demos say so
-(HTTP 503) instead of quietly using another random source.
+(HTTP 503) instead of quietly using another random source. The tally
+demo is the exception: it plays frames recorded earlier from lavapool and
+saved with the app, in ``data/tally-frames.json``.
 
 Run it (lavapool must be running on this machine)::
 
     PYTHONPATH=../../python/src flask --app app run
 
 ``flask`` and gunicorn (``'app:create_app()'``) both build the app with
-:func:`create_app`, which also starts the tally demo's collector thread.
-Run it as a single process (gunicorn ``--workers 1 --threads N``): each
-process would keep its own tally pool and read from lavapool separately.
+:func:`create_app`. Run it as a single process (gunicorn ``--workers 1
+--threads N``): each process would keep its own ``/api/bytes`` budget.
 
 Pages:
 
@@ -21,12 +22,12 @@ Pages:
     /dots               dot plot (draws in the browser)
     /walk               random walk (draws in the browser)
     /dist               distribution (draws in the browser)
-    /tally              tally statistics (shared rolling pool)
+    /tally              tally statistics (saved frames)
 
     /api/lotto?game=powerball&tickets=2     JSON picks
     /api/bytes?n=1024                       raw bytes (n <= 4096) for the
                                             pages that draw in the browser
-    /api/frames                             tally frames as JSON
+    /api/frames                             the saved tally frames as JSON
 
 Settings (environment variables):
 
@@ -34,13 +35,13 @@ Settings (environment variables):
                                  headers, including X-Forwarded-Prefix
     LAVARND_DEMOS_BYTES_PER_SEC  /api/bytes budget shared by all viewers
                                  (default 8192)
-    LAVARND_TALLY_INTERVAL       seconds between tally frames (default 864)
-    LAVARND_TALLY_POOL           tally pool size in bytes (default 4000000)
-    LAVARND_TALLY_CHUNK          bytes replaced per frame (default 40000)
+    LAVARND_TALLY_FRAMES         the saved tally frames (default
+                                 data/tally-frames.json beside this file)
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import threading
@@ -52,17 +53,18 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 import lavarnd
 import lotto
-import tally
 
 MAX_BYTES = 4096
 BYTES_PER_SEC = 8192
+TALLY_FRAMES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "data", "tally-frames.json")
 
 DEMOS = (
     ("lotto", "Lotto numbers", "Lottery picks drawn with LavaRnd."),
     ("dots", "Dot plot", "Random points filling a square, and what a weak generator looks like."),
     ("walk", "Random walk", "A walk on a grid where each step is two random bits."),
     ("dist", "Distribution", "Histograms that fill in live: uniform, triangle and bell shapes."),
-    ("tally", "Tally statistics", "4-bit, 8-bit and 1-bit tallies of a rolling 4 MB pool, played as a movie."),
+    ("tally", "Tally statistics", "4-bit, 8-bit and 1-bit tallies of a rolling 4 MB pool, played as a movie of saved frames."),
 )
 
 
@@ -108,36 +110,39 @@ def _env(name: str, default, kind=float):
     return kind(value) if value else default
 
 
+def load_tally(path: str) -> dict:
+    """Read saved tally frames (an ``/api/frames`` reply, as saved by
+    ``tally_png.py``) and check they're complete."""
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    frames = data.get("frames")
+    if not frames or data.get("error") or data.get("filled") != data.get("pool_size"):
+        raise ValueError(f"{path}: not a full set of tally frames")
+    for key in ("pool_size", "chunk_size", "interval"):
+        if not data.get(key, 0) > 0:
+            raise ValueError(f"{path}: missing {key}")
+    return data
+
+
 def create_app(source: Optional[Callable[[int], bytes]] = None, *,
-               tally_interval: Optional[float] = None,
-               tally_pool: Optional[int] = None,
-               tally_chunk: Optional[int] = None,
+               tally_frames: Optional[str] = None,
                bytes_per_sec: Optional[float] = None,
-               start: bool = True, proxied: Optional[bool] = None) -> Flask:
-    """Build the app and (unless ``start`` is False) start the tally collector.
+               proxied: Optional[bool] = None) -> Flask:
+    """Build the app.
 
     ``source(n)`` returns ``n`` random bytes; it defaults to
     :func:`lavarnd.random_bytes` and must raise :class:`lavarnd.LavaRndError`
-    when it can't. The other settings default to the environment variables
-    above, then to the original demos' values.
+    when it can't. ``tally_frames`` is the path of the saved tally frames.
+    The other settings default to the environment variables above, then to
+    the original demos' values.
     """
     app = Flask(__name__)
     source = source or lavarnd.random_bytes
     rng = lavarnd.LavaRandom(_SourcePool(source), bufsize=256)
     budget = Budget(bytes_per_sec or _env("LAVARND_DEMOS_BYTES_PER_SEC", BYTES_PER_SEC))
 
-    pool = tally.TallyPool(
-        source,
-        tally_pool or _env("LAVARND_TALLY_POOL", tally.POOL_SIZE, int),
-        tally_chunk or _env("LAVARND_TALLY_CHUNK", tally.CHUNK_SIZE, int),
-    )
-    interval = tally_interval or _env("LAVARND_TALLY_INTERVAL", tally.INTERVAL)
-    if interval <= 0:
-        raise ValueError("tally interval must be > 0")
-    app.config.update(POOL=pool, BUDGET=budget, RNG=rng)
-    if start:
-        app.config["COLLECTOR"] = tally.Collector(pool, interval)
-        app.config["COLLECTOR"].start()
+    saved = load_tally(tally_frames or os.environ.get("LAVARND_TALLY_FRAMES") or TALLY_FRAMES)
+    app.config.update(TALLY=saved, BUDGET=budget, RNG=rng)
 
     if proxied is None:
         proxied = os.environ.get("LAVARND_DEMOS_PROXIED") == "1"
@@ -228,16 +233,17 @@ def create_app(source: Optional[Callable[[int], bytes]] = None, *,
 
     @app.get("/tally", endpoint="tally")
     def tally_page():
-        return render_template("tally.html", pool_size=pool.pool_size,
-                               chunk_size=pool.chunk_size, interval=interval,
-                               frames=tally.FRAMES)
+        frames = saved["frames"]
+        return render_template(
+            "tally.html", pool_size=saved["pool_size"], chunk_size=saved["chunk_size"],
+            interval=saved["interval"], frames=len(frames),
+            first=frames[0], last=frames[-1],
+            captured=time.strftime("%Y-%m-%d", time.gmtime(frames[-1]["time"])))
 
     @app.get("/api/frames")
     def api_frames():
-        snap = pool.snapshot()
-        snap["interval"] = interval
-        resp = jsonify(snap)
-        resp.headers["Cache-Control"] = "no-store"
+        resp = jsonify(saved)
+        resp.headers["Cache-Control"] = "public, max-age=3600"
         return resp
 
     return app
