@@ -4,14 +4,15 @@
     PYTHONPATH=../../python/src python3 -m unittest -v test_app
 """
 
+import json
+import os
 import random
-import threading
+import tempfile
 import unittest
 
 import lavarnd
 import lotto
-from app import Budget, create_app
-from tally import Collector, TallyPool, byte_counts, nibble_counts, ones
+from app import TALLY_FRAMES, Budget, create_app, load_tally
 
 
 # Each demo page: its path, its heading, and its script (if any).
@@ -31,113 +32,6 @@ def source(seed=1):
 
 def unavailable(n):
     raise lavarnd.LavaRndError("connection refused")
-
-
-def recount(pool):
-    """Tallies computed from scratch, to check the incremental ones."""
-    counts = byte_counts(bytes(pool.pool))
-    return counts, nibble_counts(counts), ones(counts)
-
-
-class CountTests(unittest.TestCase):
-    def test_byte_counts(self):
-        counts = byte_counts(b"\x00\x00\xff\x10")
-        self.assertEqual((counts[0], counts[255], counts[16], sum(counts)), (2, 1, 1, 4))
-
-    def test_nibbles_and_ones(self):
-        counts = byte_counts(b"\x00\xff\x1f")
-        n = nibble_counts(counts)
-        self.assertEqual((n[0], n[15], n[1], sum(n)), (2, 3, 1, 6))
-        self.assertEqual(ones(counts), 0 + 8 + 5)
-
-
-class PoolTests(unittest.TestCase):
-    def make(self, **kw):
-        kw.setdefault("pool_size", 1000)
-        kw.setdefault("chunk_size", 100)
-        return TallyPool(source(), **kw)
-
-    def test_rejects_bad_sizes(self):
-        for pool_size, chunk in ((1000, 300), (0, 100), (1000, 0)):
-            with self.assertRaises(ValueError):
-                TallyPool(source(), pool_size, chunk)
-
-    def test_fill_then_frame_zero(self):
-        pool = self.make()
-        self.assertFalse(pool.fill_step(400))
-        self.assertEqual((pool.filled, len(pool.frames)), (400, 0))
-        with self.assertRaises(RuntimeError):
-            pool.advance()
-        while not pool.fill_step(400):
-            pass
-        self.assertEqual(pool.filled, 1000)
-        self.assertEqual([f["frame"] for f in pool.frames], [0])
-        self.assertTrue(pool.fill_step(400))  # already full: no new frame
-        self.assertEqual(len(pool.frames), 1)
-
-    def test_advance_keeps_tallies_right(self):
-        pool = self.make()
-        while not pool.fill_step():
-            pass
-        for _ in range(25):  # wraps the pool more than twice
-            frame = pool.advance()
-            self.assertEqual(len(pool.pool), 1000)
-            counts, nibbles, n1 = recount(pool)
-            self.assertEqual(frame["tally256"], counts)
-            self.assertEqual(frame["tally16"], nibbles)
-            self.assertEqual(frame["ones"], n1)
-        self.assertEqual(frame["frame"], 25)
-
-    def test_advance_replaces_oldest_chunk(self):
-        pool = TallyPool(lambda n: b"\x00" * n, 300, 100)
-        while not pool.fill_step():
-            pass
-        pool.source = lambda n: b"\xff" * n
-        pool.advance()
-        self.assertEqual(bytes(pool.pool), b"\xff" * 100 + b"\x00" * 200)
-        self.assertEqual(pool.frames[-1]["ones"], 800)
-
-    def test_keeps_last_frames(self):
-        pool = self.make(frames=5)
-        while not pool.fill_step():
-            pass
-        for _ in range(9):
-            pool.advance()
-        self.assertEqual([f["frame"] for f in pool.frames], [5, 6, 7, 8, 9])
-
-
-class CollectorTests(unittest.TestCase):
-    def test_collects_frames(self):
-        pool = TallyPool(source(), 1000, 100)
-        got = threading.Event()
-        real = pool._record
-
-        def record():
-            frame = real()
-            if frame["frame"] >= 3:
-                got.set()
-            return frame
-
-        pool._record = record
-        c = Collector(pool, 0.01)
-        c.start()
-        self.assertTrue(got.wait(5))
-        c.stop.set()
-        c.join(5)
-        self.assertIsNone(pool.error)
-
-    def test_lavapool_down_is_reported(self):
-        pool = TallyPool(unavailable, 1000, 100)
-        c = Collector(pool, 0.01)
-        c.start()
-        for _ in range(500):
-            if pool.error:
-                break
-            threading.Event().wait(0.01)
-        c.stop.set()
-        c.join(5)
-        self.assertIn("LavaRnd is unavailable", pool.error)
-        self.assertEqual(pool.filled, 0)
 
 
 class LottoTests(unittest.TestCase):
@@ -188,9 +82,8 @@ class BudgetTests(unittest.TestCase):
 class AppTests(unittest.TestCase):
     def make(self, src=None, **kw):
         kw.setdefault("bytes_per_sec", 100_000)
-        app = create_app(src or source(), tally_pool=1000, tally_chunk=100,
-                         tally_interval=5, start=False, **kw)
-        return app, app.config["POOL"], app.test_client()
+        app = create_app(src or source(), **kw)
+        return app, app.config["TALLY"], app.test_client()
 
     def test_pages(self):
         _, _, client = self.make()
@@ -262,19 +155,25 @@ class AppTests(unittest.TestCase):
         self.assertIn(b"LavaRnd is unavailable", resp.data)
 
     def test_frames_api(self):
-        _, pool, client = self.make()
-        data = client.get("/api/frames").get_json()
-        self.assertEqual((data["pool_size"], data["filled"], data["frames"]), (1000, 0, []))
-        while not pool.fill_step():
-            pass
-        pool.advance()
+        _, saved, client = self.make()
         resp = client.get("/api/frames")
-        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
-        self.assertEqual(data["interval"], 5)
-        self.assertEqual([f["frame"] for f in data["frames"]], [0, 1])
-        self.assertEqual(sum(data["frames"][1]["tally256"]), 1000)
-        self.assertEqual(sum(data["frames"][1]["tally16"]), 2000)
+        self.assertEqual(data, saved)
+        frames, pool = data["frames"], data["pool_size"]
+        self.assertGreaterEqual(len(frames), 2)
+        for f in frames:
+            self.assertEqual(sum(f["tally256"]), pool)
+            self.assertEqual(sum(f["tally16"]), 2 * pool)
+        nums = [f["frame"] for f in frames]
+        self.assertEqual(nums, list(range(nums[0], nums[0] + len(nums))))
+        page = client.get("/tally").data
+        self.assertIn(f"{nums[0]}–{nums[-1]}".encode(), page)
+
+    def test_lavapool_down_tally_still_plays(self):
+        _, _, client = self.make(unavailable)
+        self.assertEqual(client.get("/api/frames").status_code, 200)
+        self.assertEqual(client.get("/tally").status_code, 200)
 
     def test_links_follow_proxy_prefix(self):
         _, _, client = self.make(proxied=True)
@@ -286,10 +185,20 @@ class AppTests(unittest.TestCase):
         resp = client.get("/tally", headers={"X-Forwarded-Prefix": "/demos"})
         self.assertIn(b'"/api/frames"', resp.data)
 
-    def test_rejects_bad_interval(self):
-        with self.assertRaises(ValueError):
-            create_app(source(), tally_interval=-1, start=False)
-
+    def test_rejects_incomplete_frames(self):
+        with open(TALLY_FRAMES) as fh:
+            good = json.load(fh)
+        bad = (dict(good, frames=[]), dict(good, filled=0), dict(good, error="down"),
+               {k: v for k, v in good.items() if k != "interval"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "frames.json")
+            for data in bad:
+                with open(path, "w") as fh:
+                    json.dump(data, fh)
+                with self.assertRaises(ValueError):
+                    load_tally(path)
+                with self.assertRaises(ValueError):
+                    create_app(source(), tally_frames=path)
 
 if __name__ == "__main__":
     unittest.main()

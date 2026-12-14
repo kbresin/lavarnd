@@ -40,38 +40,37 @@ and the pages wait, so the demos never take more than that from `lavapool`
 (and from anything else using it, such as `trickle`), however many people
 are watching.
 
-**Tally statistics** keeps a pool of 4,000,000 bytes. Every 864 seconds it
-replaces the oldest 40,000 bytes with new data, so the whole pool turns
-over about once a day, and records a frame: how often each 4-bit and 8-bit
-value occurs in the pool and how many of its bits are 1. These are the
-original demo's numbers. The page shows the last 100 frames (24 hours) as
-a movie, like the original's animated GIFs, magnified around the expected
-value with ±1σ and ±2σ bands, or unmagnified (`/tally#unmagnified`),
-where it's almost completely flat. Its data is at `/api/frames`. All
-viewers share the one pool, so `lavapool` sees 4,000,000 bytes at start
-(about 4½ minutes at a QuickCam's ~15 KB/s) and then about 46 bytes a
-second. The pool lives in memory, so a restart refills it and frame
-numbers start again at 0.
+**Tally statistics** plays back frames recorded earlier from `lavapool`
+and saved in `data/tally-frames.json`; it reads nothing live. The
+recording came from a pool of 4,000,000 bytes: every 10 seconds the
+oldest 40,000 bytes were replaced with new data (the original demo did
+this every 864 seconds, so its pool turned over once a day), and each
+frame records how often each 4-bit and 8-bit value occurs in the pool and
+how many of its bits are 1. The page plays the 100 saved frames, one
+full turnover of the pool, as a movie like the original's animated GIFs,
+magnified around the expected value with ±1σ and ±2σ bands, or
+unmagnified (`/tally#unmagnified`), where it's almost completely flat.
+The same data is at `/api/frames`.
 
-A day is a long time to wait on a web page, so the systemd unit sets
-`LAVARND_TALLY_INTERVAL=10`: the movie then fills in about 17 minutes,
-which is one full turnover of the pool, for about 4 KB a second from
-`lavapool`. Set it back to 864 for the original timing.
+The saved frames (36137–36236, recorded 2026-12-14) were captured from the
+live version of this demo with `tally_png.py`. That live collector, a
+rolling pool in memory filled from `lavapool`, was removed when the demo
+switched to saved frames; it's in the git history before that change.
 
 ### Static images of the tally
 
-`tally_png.py` draws the same charts as PNGs from `/api/frames`, for
-documentation or for keeping a record. It needs only Pillow
-(`pip install pillow` or `apt install python3-pil`):
+`tally_png.py` draws the same charts as PNGs, from the saved frames or
+from any `/api/frames` URL. It needs only Pillow (`pip install pillow` or
+`apt install python3-pil`):
 
-    python3 tally_png.py http://localhost:8098/api/frames -o tally-png
-    python3 tally_png.py tally-png/frames.json --frame 1234 --movie -o tally-png
+    python3 tally_png.py -o tally-png
+    python3 tally_png.py data/tally-frames.json --frame 36200 --movie -o tally-png
 
 It writes `tally16.png`, `tally256.png`, `ones.png` and `tally.png` (all
 three on one sheet) for the newest frame or `--frame N`, plus `-unmag`
-versions. `--movie` also writes animated GIFs of every frame. Because the
-app keeps only the last 100 frames in memory, a fetch also saves the reply
-as `frames.json` so the images can be redrawn later.
+versions. `--movie` also writes animated GIFs of every frame. Reading
+from a URL also saves the reply as `frames.json`, in the same form as
+`data/tally-frames.json`.
 
 ## Settings
 
@@ -79,11 +78,7 @@ as `frames.json` so the images can be redrawn later.
 |-------------------------------|-----------|--------------------------------------------|
 | `LAVARND_DEMOS_BYTES_PER_SEC` | `8192`    | `/api/bytes` budget shared by all viewers  |
 | `LAVARND_DEMOS_PROXIED`       | unset     | `1` to trust one proxy's `X-Forwarded-*`   |
-| `LAVARND_TALLY_INTERVAL`      | `864`     | seconds between tally frames               |
-| `LAVARND_TALLY_POOL`          | `4000000` | tally pool size in bytes                   |
-| `LAVARND_TALLY_CHUNK`         | `40000`   | bytes replaced per tally frame             |
-
-The tally pool size must be a multiple of the chunk size.
+| `LAVARND_TALLY_FRAMES`        | `data/tally-frames.json` | the saved tally frames      |
 
 ## Try it
 
@@ -91,7 +86,7 @@ With `lavapool` running on this machine:
 
     pip install flask                       # or: apt install python3-flask
     cd examples/demos
-    PYTHONPATH=../../python/src LAVARND_TALLY_INTERVAL=5 flask --app app run
+    PYTHONPATH=../../python/src flask --app app run
 
 and open <http://localhost:5000/>. Tests (no `lavapool` needed):
 
@@ -103,10 +98,11 @@ After `make install` (which installs the `lavarnd` package under
 `/usr/local/lib/lavarnd/python`), as root, from the top of the source tree:
 
     apt install python3-flask python3-gunicorn
-    install -d /opt/lavarnd-demos/templates /opt/lavarnd-demos/static
+    install -d /opt/lavarnd-demos/templates /opt/lavarnd-demos/static /opt/lavarnd-demos/data
     install -m 0644 examples/demos/*.py /opt/lavarnd-demos/
     install -m 0644 examples/demos/templates/* /opt/lavarnd-demos/templates/
     install -m 0644 examples/demos/static/* /opt/lavarnd-demos/static/
+    install -m 0644 examples/demos/data/* /opt/lavarnd-demos/data/
     rm -f /opt/lavarnd-demos/test_app.py
     install -m 0644 examples/demos/lavarnd-demos.service /etc/systemd/system/
     systemctl daemon-reload
@@ -114,7 +110,7 @@ After `make install` (which installs the `lavarnd` package under
 
 It runs gunicorn with **one** worker (and 4 threads) as an unprivileged
 dynamic user, listening on `127.0.0.1:8098` only. Keep it to one worker:
-each process would keep its own tally pool and byte budget.
+each process would keep its own byte budget.
 
 Put a reverse proxy in front of it. For Apache on a path prefix (needs
 `mod_proxy`, `mod_proxy_http` and `mod_headers`):

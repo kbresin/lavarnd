@@ -5,7 +5,10 @@
   <p class="sub">
     A pool of {{ "{:,}".format(pool_size) }} bytes of LavaRnd data. Every
     {{ "{:g}".format(interval) }} seconds the oldest {{ "{:,}".format(chunk_size) }}
-    bytes are replaced with new data and the tallies are recounted.
+    bytes were replaced with new data and the tallies recounted. These
+    {{ frames }} frames ({{ first.frame }}–{{ last.frame }}) were recorded on
+    {{ captured }} UTC and saved; the page plays them back rather than reading
+    lavapool live.
   </p>
 
   <div id="status" class="status" role="status" data-max="{{ frames }}">Loading…</div>
@@ -18,7 +21,7 @@
     <button id="play" disabled>Pause</button>
     <div class="scrub">
       <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Frame" disabled>
-      <button id="latest" disabled>Latest</button>
+      <button id="latest" disabled>Last frame</button>
     </div>
   </div>
   <p id="scale-note" class="muted caption"></p>
@@ -44,7 +47,7 @@
     <p class="readout" id="read256"></p>
   </section>
   <section class="card">
-    <header><h2>Count of 1 bits, last {{ frames }} frames</h2><span class="stat" id="stat2"></span></header>
+    <header><h2>Count of 1 bits, all {{ frames }} frames</h2><span class="stat" id="stat2"></span></header>
     <p class="muted caption">
       Half of the pool's {{ "{:,}".format(pool_size * 8) }} bits should be 1.
       Each point is one frame; the dot marks the frame shown above.
@@ -66,9 +69,9 @@
       flat because the data is so evenly distributed.
     </p>
     <p>
-      The movie plays the last {{ frames }} frames, oldest first. The large
-      number in the corner is the frame number; frame 0 is the first full
-      pool after the server started. χ² is the chi-squared statistic for the
+      The movie plays the {{ frames }} saved frames, oldest first. The large
+      number in the corner is the frame number; frame 0 was the first full
+      pool after the recording server started. χ² is the chi-squared statistic for the
       tally, and p is the chance that truly uniform data would give a value
       at least that large. p should be spread evenly between 0 and 1 from
       frame to frame, so a small p now and then is expected.

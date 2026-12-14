@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: LGPL-2.1-only
 """Draw the tally statistics demo as static PNGs (and optionally GIF movies).
 
-Fetches /api/frames from a running demos app (or reads a saved copy of it)
-and draws the same three charts as /tally: the 4-bit tally, the 8-bit tally
+Reads the saved frames in data/tally-frames.json, another saved copy of
+/api/frames, or /api/frames from a running demos app, and draws the same three charts as /tally: the 4-bit tally, the 8-bit tally
 and the count of 1 bits, magnified around the expected value with ±1σ and
 ±2σ bands, and unmagnified from zero. Needs only Pillow.
 
-    python3 tally_png.py http://10.0.11.27/demos/api/frames -o tally-out
-    python3 tally_png.py tally-out/frames.json --movie -o tally-out
+    python3 tally_png.py -o tally-out
+    python3 tally_png.py http://10.0.11.27/demos/api/frames --movie -o tally-out
 
 It writes, for the newest frame (or --frame N):
 
@@ -17,9 +17,9 @@ It writes, for the newest frame (or --frame N):
 
 tally.png is the three charts on one sheet. --movie also writes
 tally16.gif, tally256.gif, ones.gif and tally.gif over all the frames, like
-the original site's animated GIFs. When fetching from a URL, the reply is
-saved as frames.json beside the images, because the app only keeps the last
-100 frames in memory.
+the original site's animated GIFs. When reading from a URL, the reply is
+saved as frames.json beside the images, in the same form as
+data/tally-frames.json.
 """
 
 import argparse
@@ -301,8 +301,11 @@ def save_movie(path, frames_imgs):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("source", nargs="?", default="http://127.0.0.1:8098/api/frames",
-                    help="URL of /api/frames, or a saved frames.json (default: %(default)s)")
+    ap.add_argument("source", nargs="?",
+                    default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "data", "tally-frames.json"),
+                    help="a saved frames file, or the URL of /api/frames "
+                         "(default: the saved tally frames)")
     ap.add_argument("-o", "--out", default="tally-png", help="output directory (default: %(default)s)")
     ap.add_argument("--frame", type=int, help="frame number to draw (default: the newest)")
     ap.add_argument("--movie", action="store_true", help="also write animated GIFs of every frame")
